@@ -1,0 +1,72 @@
+name: Build
+on:
+  workflow_dispatch: {}
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        jobs:
+          - {goos: linux, goarch: amd64, goamd64: v1, cgo: 0}
+          - {goos: android, goarch: arm64, ndk: aarch64-linux-android34, cgo: 1}
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Set up Go
+        uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+
+      - name: Setup NDK
+        if: ${{ matrix.jobs.goos == 'android' }}
+        uses: nttld/setup-ndk@v1
+        id: setup-ndk
+        with:
+          ndk-version: r29
+
+      - name: Set NDK env
+        if: ${{ matrix.jobs.goos == 'android' }}
+        run: |
+          echo "CC=${{ steps.setup-ndk.outputs.ndk-path }}/toolchains/llvm/prebuilt/linux-x86_64/bin/${{ matrix.jobs.ndk }}-clang" >> $GITHUB_ENV
+
+      - name: Build
+        env:
+          CGO_ENABLED: "${{ matrix.jobs.cgo }}"
+          GOAMD64: "${{ matrix.jobs.goamd64 }}"
+          GOARCH: "${{ matrix.jobs.goarch }}"
+          GOOS: "${{ matrix.jobs.goos }}"
+        run: |
+          MIHOMO_VERSION="$(go list -m github.com/metacubex/mihomo | awk '{print $2}')"
+          go build -tags "with_gvisor" -o "ct-${{ matrix.jobs.goos }}-${{ matrix.jobs.goarch }}" \
+            -buildvcs=false -trimpath \
+            -ldflags "-w -s -buildid= -X 'github.com/metacubex/mihomo/constant.Version=${MIHOMO_VERSION}-ct' -X 'github.com/metacubex/mihomo/constant.BuildTime=1970-01-01T00:00:00Z'"
+
+      - name: Upload artifacts
+        uses: actions/upload-artifact@v7
+        with:
+          name: "${{ matrix.jobs.goos }}-${{ matrix.jobs.goarch }}"
+          path: "ct-${{ matrix.jobs.goos }}-${{ matrix.jobs.goarch }}"
+          if-no-files-found: error
+          retention-days: 1
+          compression-level: 9
+  release:
+    permissions: write-all
+    runs-on: ubuntu-latest
+    needs: build
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          path: bin/
+          merge-multiple: true
+
+      - name: Display structure of downloaded files
+        run: ls -R
+        working-directory: bin
+
+      - name: Upload release
+        uses: softprops/action-gh-release@v3
+        if: ${{ success() }}
+        with:
+          files: bin/*
+          make_latest: true
+          tag_name: latest
